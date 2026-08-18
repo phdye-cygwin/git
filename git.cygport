@@ -1,0 +1,236 @@
+# cygport script for git, built to match RHEL 8.10.
+#
+# Target is git-2.43.7-1.el8_10, the current 8.10 z-stream. RHEL 8.10 GA
+# rebased git from 2.39 to 2.43.0; 2.43.7 is where the stream sits now.
+#
+# The snapshot this replica installs from (Cygwin Time Machine, 2019-08-01)
+# offers exactly one git, 2.21.0, and nothing newer. That version is an
+# artifact of the snapshot date, not of the deployment target, and 2.21 is
+# old enough to reject ordinary things such as "git init -b". This port
+# replaces it, the same way postfix 3.5.8 replaced the frozen 2.11.9.
+#
+# Source0 in the AlmaLinux SRPM is byte-for-byte the upstream kernel.org
+# tarball (sha256 657e2374455d9e62f6cdb3e7c55d867b6db5404d744e97e112cc5b0db
+# 687a19f), so SRC_URI points at upstream and the RHEL delta is carried
+# entirely by the nine patches below plus the config.mak in src_compile.
+#
+# Cygwin's own git package was reviewed for porting patches worth carrying.
+# Its current source package (git-2.51.0-1, and 2.45.1-1 which is the newest
+# still compressed with xz rather than zstd) holds exactly two patches, and
+# neither touches runtime behavior:
+#   expect-cygwin-test-failures.patch   test-suite expectations
+#   github-actions-memory.patch         upstream CI only
+# Modern git supports Cygwin natively through config.mak.uname, so there is
+# nothing to port. For contrast, the snapshot's git 2.21.0-1 still carried
+# 1.8.5.2-cygwin.patch, but that is 11 lines against git-gui/Makefile and is
+# moot here because this port sets NO_TCLTK.
+#
+# What the vendor cygport did supply, and what is adopted below, is the
+# Cygwin-correct placement of the Perl modules (vendor_perl, not the
+# /usr/share/perl5 that git's own default picks) and DEPS_PATH so cygport
+# resolves the libexec helpers when it computes dependencies.
+inherit perl
+
+NAME="git"
+VERSION=2.43.7
+RELEASE=1
+CATEGORY="Devel"
+
+SUMMARY="Fast, scalable, distributed revision control system (RHEL 8.10 parity)"
+
+DESCRIPTION="Git is a distributed revision control system with a decentralized
+architecture. This build tracks the git that Red Hat Enterprise Linux 8.10
+ships, git-2.43.7-1.el8_10, carrying Red Hat's patch set and build options so
+behavior on this replica matches the RHEL hosts the work is bound for."
+
+HOMEPAGE="https://git-scm.com/"
+LICENSE="GPL-2.0-only"
+
+SRC_URI="https://mirrors.edge.kernel.org/pub/software/scm/git/git-${VERSION}.tar.xz"
+
+# Red Hat's patch set, in the order git.spec declares it, applied with -p1 the
+# way its %autosetup does. Copied out of git-2.43.7-1.el8_10.src.rpm and kept
+# beside this file so the port is self-contained.
+#
+# Three of these change runtime behavior:
+#   git-2.43.0-core-crypto-hmac              routes HMAC through OpenSSL rather
+#                                            than git's bundled implementation,
+#                                            which is what makes the binary
+#                                            usable under a FIPS policy
+#   git-2.43.0-slow-shallow-clones           fixes a serious slowdown fetching
+#                                            into shallow repositories
+#   git-2.43.5-sanitize-sideband-channel-messages
+#                                            strips control characters out of
+#                                            remote sideband output (CVE fix)
+#
+# The rest are test-harness port-selection fixes, a cvsimport compatibility
+# tweak, and the instaweb default httpd change. They are carried anyway so the
+# tree matches RHEL's exactly and the test suite behaves the same.
+PATCH_URI="
+	git-cvsimport-Ignore-cvsps-2.2b1-Branches-output.patch
+	0001-Switch-git-instaweb-default-to-apache-2.26.2.patch
+	git-2.43.0-core-crypto-hmac.patch
+	0001-t-lib-httpd-try-harder-to-find-a-port-for-apache.patch
+	0002-t-lib-git-daemon-try-harder-to-find-a-port.patch
+	0003-t-lib-git-svn-try-harder-to-find-a-port.patch
+	git-2.43.0-slow-shallow-clones.patch
+	git-2.43.5-sanitize-sideband-channel-messages.patch
+	git-2.43.7-t-avoid-git-config-syntax-from-newer-releases.patch
+"
+
+# cygport works out the shared-library dependencies on its own (cygwin,
+# libcurl4, libexpat1, libpcre2, libcrypto/libssl, zlib0, libiconv2). What it
+# cannot see are the program and perl-module dependencies, so name those.
+#
+# The perl modules are the reason NO_PERL_CPAN_FALLBACKS can stay set to 1 as
+# RHEL sets it: the 2019 snapshot carries every module git wants, so there is
+# no need to fall back on git's bundled copies.
+REQUIRES="perl perl-Error perl-MailTools perl-TermReadKey perl-Authen-SASL perl-Net-SMTP-SSL openssh less cygutils rsync gettext"
+
+# git's helpers live in libexec, not on the default library search path.
+# Without this, cygport cannot resolve them while it works out dependencies.
+# Taken from Cygwin's own git.cygport.
+DEPS_PATH=/usr/libexec/git-core
+
+# Core split, not RHEL's full subpackage list. RHEL divides git across a dozen
+# packages (git-core, git-core-doc, git-daemon, git-instaweb, gitk, gitweb,
+# perl-Git, perl-Git-SVN and more); most of those have no use on this replica.
+# The pieces that do get used are split out, and the rest lands in the main
+# package. This mirrors the granularity the postfix port settled on.
+PKG_NAMES="git git-doc git-svn git-email git-subtree"
+
+git_doc_SUMMARY="${SUMMARY} (documentation)"
+git_svn_SUMMARY="${SUMMARY} (subversion bridge)"
+git_email_SUMMARY="${SUMMARY} (send-email)"
+git_subtree_SUMMARY="${SUMMARY} (subtree merges)"
+
+git_CONTENTS="
+	--exclude=usr/libexec/git-core/git-svn
+	--exclude=usr/libexec/git-core/git-send-email
+	--exclude=usr/libexec/git-core/git-subtree
+	--exclude=${PERL_VENDORLIB#/}/Git/SVN*
+	--exclude=usr/share/man
+	usr
+"
+git_doc_CONTENTS="
+	--exclude=usr/share/man/man1/git-svn.1*
+	--exclude=usr/share/man/man1/git-send-email.1*
+	--exclude=usr/share/man/man1/git-subtree.1*
+	usr/share/man
+"
+# PERL_VENDORLIB rather than a wildcard path. The exclude above tolerates a
+# glob because tar matches --exclude with fnmatch, where * crosses a slash;
+# the include list is shell-expanded, where it does not, so a pattern guessing
+# at the depth of the vendor directory silently matches nothing and tar fails.
+git_svn_CONTENTS="
+	usr/libexec/git-core/git-svn
+	${PERL_VENDORLIB#/}/Git/SVN*
+	usr/share/man/man1/git-svn.1*
+"
+git_email_CONTENTS="usr/libexec/git-core/git-send-email usr/share/man/man1/git-send-email.1*"
+
+# git-subtree.1 is built from contrib/subtree/git-subtree.txt, which RHEL moves
+# into Documentation/ during %prep so its asciidoc pass picks it up. Upstream's
+# prebuilt man tarball covers Documentation/ as shipped, so it has no
+# git-subtree.1. Rather than run asciidoc here, the page is taken from Red Hat's
+# own git-subtree-2.43.7-1.el8_10 binary RPM, which owns it. Same release, same
+# source text, so it is the RHEL page rather than an approximation of it.
+git_subtree_CONTENTS="
+	usr/libexec/git-core/git-subtree
+	usr/share/man/man1/git-subtree.1*
+"
+
+! cross_compiling || error "git.cygport: cross-compiling is not supported"
+
+src_compile() {
+	cd ${B}
+	lndirs
+
+	# RHEL writes its build settings into config.mak during %prep and then
+	# reuses the file for every make invocation, so the install pass cannot
+	# silently rebuild with different flags. Same approach here.
+	#
+	# Settings taken verbatim from git-2.43.7-1.el8_10:
+	#   NEEDS_CRYPTO_WITH_SSL     link -lcrypto alongside -lssl
+	#   USE_LIBPCRE               PCRE2 backend for "git grep -P"
+	#   ETC_GITCONFIG             /etc/gitconfig, not ${prefix}/etc/gitconfig
+	#   INSTALL_SYMLINKS          symlinks in libexec, not hardlink copies
+	#   GNU_ROFF                  man output tuned for GNU roff
+	#   NO_PERL_CPAN_FALLBACKS    use the system perl modules (see REQUIRES)
+	#   NO_PYTHON                 RHEL 8 builds without python2, dropping git-p4
+	#   prefix=/usr               supersede the snapshot's git 2.21
+	#
+	# Deviations from RHEL, and why:
+	#   NO_TCLTK      gitk and git-gui are separate RPMs on RHEL and are not
+	#                 in this port's PKG_NAMES, so there is nothing to build.
+	#                 tcl and tcl-tk are in the snapshot if that changes.
+	#   NO_GITWEB     gitweb is its own RPM on RHEL and is likewise out of
+	#                 scope here.
+	#   docs          RHEL builds man pages from source with asciidoc. The
+	#                 snapshot's asciidoc pulls in dblatex and the whole
+	#                 TeX Live stack for one build dependency, so src_install
+	#                 unpacks upstream's prebuilt git-manpages tarball for the
+	#                 same release instead. Content is generated from this
+	#                 tree; only the toolchain differs.
+	#   CFLAGS        RHEL passes its hardened rpm build flags. Those are
+	#                 gcc-spec files that do not exist here, so cygport's own
+	#                 flags apply.
+	cat > config.mak <<-'EOF'
+		V = 1
+		NEEDS_CRYPTO_WITH_SSL = 1
+		USE_LIBPCRE = 1
+		ETC_GITCONFIG = /etc/gitconfig
+		INSTALL_SYMLINKS = 1
+		GNU_ROFF = 1
+		NO_PERL_CPAN_FALLBACKS = 1
+		NO_PYTHON = 1
+		NO_TCLTK = 1
+		NO_GITWEB = 1
+		prefix = /usr
+	EOF
+
+	# perllibdir is the one place RHEL's value cannot be copied literally.
+	# RHEL points it at its own %{perl_vendorlib}; the Cygwin equivalent is
+	# this perl's vendor directory, which the perl.cygclass exports. Left
+	# unset, git installs Git.pm and Git/SVN into /usr/share/perl5, which is
+	# not this perl's vendorlib, so anything outside git that does
+	# "use Git" fails to find it. Cygwin's own git.cygport handles it the
+	# same way, via perllibdir plus INSTALLDIRS=vendor.
+	echo "perllibdir = ${PERL_VENDORLIB}" >> config.mak
+
+	cygmake all INSTALLDIRS=vendor
+
+	# RHEL builds these out of contrib/ as part of %build and ships
+	# git-subtree in its own subpackage. git's top-level "all" does not
+	# descend into contrib, so they need their own pass.
+	cygmake -C contrib/subtree all
+	cygmake -C contrib/diff-highlight all
+}
+
+src_install() {
+	cd ${B}
+
+	# config.mak sits in ${B}, so make reads the same settings here that
+	# src_compile used and nothing gets rebuilt with different flags.
+	cyginstall INSTALLDIRS=vendor
+
+	# contrib pieces, matching what RHEL installs. git-subtree goes into
+	# libexec next to the other helpers so "git subtree" dispatches to it.
+	exeinto /usr/libexec/git-core
+	doexe contrib/subtree/git-subtree
+	doexe contrib/diff-highlight/diff-highlight
+
+	# Man pages, prebuilt upstream, for the reason given in src_compile. The
+	# tarball unpacks man1/man5/man7 at its top level, so it goes straight
+	# into /usr/share/man. Kept beside this cygport rather than in SRC_URI:
+	# cygport would otherwise unpack it over the source tree.
+	mkdir -p ${D}/usr/share/man
+	tar xJf ${top}/git-manpages-${VERSION}.tar.xz -C ${D}/usr/share/man
+
+	# git-subtree.1 is not in that tarball; see the note by
+	# git_subtree_CONTENTS for where this copy comes from.
+	install -m 644 ${top}/git-subtree.1.gz ${D}/usr/share/man/man1/
+
+	cd ${S}
+	dodoc COPYING README.md Documentation/RelNotes/${VERSION%.*}.0.txt
+}
