@@ -1,5 +1,10 @@
 # cygport script for git, built to match RHEL 8.10.
 #
+# Every choice below is argued in DECISIONS.md, beside this file: what was
+# chosen, what it was chosen over, and what would have to change for the answer
+# to change. The reasoning is repeated inline here at each site, so this file
+# stands alone; that document is where the alternatives live.
+#
 # Target is git-2.43.7-1.el8_10, the current 8.10 z-stream. RHEL 8.10 GA
 # rebased git from 2.39 to 2.43.0; 2.43.7 is where the stream sits now.
 #
@@ -233,4 +238,40 @@ src_install() {
 
 	cd ${S}
 	dodoc COPYING README.md Documentation/RelNotes/${VERSION%.*}.0.txt
+}
+
+# The suite takes hours on this hardware, so it is not part of a routine build;
+# invoke it deliberately with "cygport git.cygport test".
+#
+# Two scripts are known to fail on Cygwin and are skipped by default, both
+# taken from Cygwin's own git package rather than found here:
+#   t0021.12  clean/smudge filter, cygporter/git issue 53
+#   t5562     http-protocol daemon, cygporter/git issue 54
+# Cygwin also carries expect-cygwin-test-failures.patch, which converts four
+# credential-cache socket assertions to expected failures (me-and/Cygwin-Git
+# issue 51). That patch is deliberately not applied here: it rewrites test
+# expectations, and this port keeps the test tree identical to RHEL's so a
+# failure means the same thing in both places. Expect those four to fail.
+#
+# Set GIT_SKIP_TESTS in the environment to override the defaults entirely, or
+# GIT_SKIP_ADDITIONAL_TESTS to add to them.
+src_test() {
+	cd ${B}
+
+	if [ -z "${GIT_SKIP_TESTS+set}" ]; then
+		export GIT_SKIP_TESTS="t0021.12 t5562"
+	fi
+	if [ -n "${GIT_SKIP_ADDITIONAL_TESTS}" ]; then
+		export GIT_SKIP_TESTS="${GIT_SKIP_TESTS:+${GIT_SKIP_TESTS} }${GIT_SKIP_ADDITIONAL_TESTS}"
+	fi
+
+	# t4018's fixtures must be real files; lndirs leaves them as symlinks and
+	# the script then fails for reasons that have nothing to do with the build.
+	rm -f  ${B}/t/t4018/*
+	cp -p  ${S}/t/t4018/* ${B}/t/t4018/
+
+	DEFAULT_TEST_TARGET=prove \
+	GIT_PROVE_OPTS="--jobs $(($(nproc 2>/dev/null || echo 2) + 1)) --timer" \
+	GIT_TEST_OPTS="--verbose-log" \
+		cygtest
 }
